@@ -209,8 +209,9 @@ Top-level YAML keys are strictly validated (`genealogy validate` rejects unknown
 
 1. **Initial Handoff Ingestion:** When `RESEARCH_HANDOFF.md` is present, parse its confirmed individuals, citations, and open hypotheses into `data/` and `workspace/HYPOTHESES.md`. Once verified by the user, move `RESEARCH_HANDOFF.md` to `workspace/archive/`.
 2. **Processing New Artifacts & Mistaken Leads:** Run `genealogy intake` to inspect unlinked files, SHA-256 checksums, and duplicate-of-excluded alerts. Use the **`artifact-transcription`** skill to transcribe verbatim into `data/sources/` (capturing Ancestry/FamilySearch provenance in `links:`), cross-reference against `data/individuals/` and `notes/`, and log conflicts in `workspace/HYPOTHESES.md` before changing proven facts. **Never delete an artifact that turns out to belong to an unrelated namesake**—keep the scan in `artifacts/` and flag its source record with `relevance: excluded`, `excluded_for`, and `exclusion_reason` so future searches and `intake` SHA-256 checks never re-evaluate the same false lead.
-3. **Graph & Schema Verification:** Whenever you edit `data/`, run `genealogy validate` to verify schema compliance, referential integrity, biological/chronological sanity, DAG acyclicity, artifact hashes, and GPS rules.
-4. **Domain Skills:** Consult the bundled skills when performing specialized workflows:
+3. **Proactive Ancestor Profile Creation:** Whenever record ingestion, transcription, or proof/brick-wall analysis identifies a new **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** from a reliable source who is not yet in `data/individuals/`, proactively create their `data/individuals/<ID>.md` profile (using `I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown) and link `parent_child` / `marriage` edges in `data/relationships.yaml`—plus bidirectional `individuals_cited` and `sources:` links—rather than leaving them only in `data/sources/` or `workspace/HYPOTHESES.md`. Use `status: tentative` and `confidence: probable` when single-sourced, or `status: confirmed` and `confidence: proven` when backed by 2+ independent non-compiled/non-authored sources with conflicts resolved; keep unverified or compiled-only leads in `workspace/HYPOTHESES.md`. Keep incidental witnesses/neighbors out of `data/individuals/` unless needed for a FAN-club investigation.
+4. **Graph & Schema Verification:** Whenever you edit `data/`, run `genealogy validate` to verify schema compliance, referential integrity, biological/chronological sanity, DAG acyclicity, artifact hashes, and GPS rules.
+5. **Domain Skills:** Consult the bundled skills when performing specialized workflows:
    - `artifact-transcription` — Verbatim transcription, census column lookup, *Evidence Explained* citations.
    - `gps-proof-argument` — Evidence Analysis Map & formal proof arguments before confirming contested claims.
    - `identity-disambiguation` — Same-name separation and FAN Club analysis.
@@ -218,7 +219,7 @@ Top-level YAML keys are strictly validated (`genealogy validate` rejects unknown
    - `research-planning` — Brick-wall prioritization and negative search logs.
    - `gedcom-triage` — Safely staging and vetting imported GEDCOM trees before promoting anything to `data/`.
    - `dna-endogamy` — Endogamy-aware autosomal DNA shared-cM corroboration across multi-path pedigrees.
-5. **CLI Quick Reference:**
+6. **CLI Quick Reference:**
    - `genealogy validate` — Validate `data/` schema, links, biology, and GPS standards.
    - `genealogy intake [--scaffold] [--url URL]` — Audit `artifacts/` checksums and scaffold missing source stubs.
    - `genealogy add-link <SOURCE_ID> <URL>` — Auto-parse and attach Ancestry, FamilySearch, Newspapers.com, Find a Grave, Fold3, LoC, NARA, or WikiTree URLs to a source file.

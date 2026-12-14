@@ -97,6 +97,7 @@ Include these Markdown body sections:
 3. **`## FAN Club & Contextual Notes`** — Neighboring households, witnesses, informants, clerk notes, and any legibility cautions.
 
 ### 6. Cross-Reference & Handle Conflicts
+- **Proactively create missing ancestor profiles:** Whenever the transcribed record names a new **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** who does not yet have a profile in `data/individuals/`, create `data/individuals/<ID>.md` (using `I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown, `status: tentative` if single-sourced) and link `parent_child` / `marriage` edges (`confidence: probable` if single-sourced) in `data/relationships.yaml`, and add their IDs to `individuals_cited` on the source file.
 - Link the new `S-...` ID in relevant `data/individuals/<ID>.md` files (under `birth.sources`, `death.sources`, or `events[].sources`) and in `data/relationships.yaml` so links are bidirectional (avoiding `ONE_WAY_SOURCE_LINK` warnings).
 - Add newly observed spellings to `name_variants` on the individual profile.
 - **Do not overwrite confirmed facts** when a new artifact disagrees with existing data. Instead:

@@ -68,6 +68,7 @@ Do **not** promote status/confidence until the criteria below are met:
 ### 5. Write the Proof Conclusion & Update `data/`
 1. For complex or contested claims, keep the full multi-paragraph **Proof Argument** in `workspace/proof_<slug>.md` (or `workspace/HYPOTHESES.md`) with clear sections: *Research Question*, *Background & Methodology*, *Evidence Correlation*, *Conflict Resolution*, and *Conclusion*.
 2. In `data/individuals/<ID>.md`:
+   - If the proof analysis identifies a previously unprofiled **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** from reliable sources, proactively create their `data/individuals/<ID>.md` profile (`I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown) and link them in `data/relationships.yaml` (`status: tentative` / `confidence: probable` if single-sourced, or `confirmed` / `proven` if the promotion gate passes) so graph, timeline, gap, and database tools immediately reflect them.
    - Summarize the proven conclusion in `## Biographical Summary` with inline `[S-...]` citations.
    - Preserve every resolved and unresolved variant under `## Recorded Discrepancies`—**never erase discrepancies** after resolving them; instead append the resolution rationale.
    - Update `status` only if the promotion gate passes.

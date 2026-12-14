@@ -37,7 +37,8 @@ If the user approves the rename, run `genealogy rename-artifact` first so the ca
 
 ### 4. Cross-Reference & Update `data/`
 - Match individuals, parents, grandparents, spouses, and witnesses against `data/individuals/` and `data/relationships.yaml`.
-- Create or update profiles and relationships with inline source IDs (`[S-...]`).
+- **Proactively create missing ancestor profiles:** Whenever the record identifies a new **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** who is not yet in `data/individuals/`, scaffold `data/individuals/<ID>.md` (using `I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown) and add `parent_child` / `marriage` edges in `data/relationships.yaml`—using `status: tentative` and `confidence: probable` when single-sourced (or `confirmed`/`proven` when backed by 2+ independent non-compiled sources)—and list them in `individuals_cited` so `tree`, `view`, `gaps`, and `build-db` immediately include them.
+- Update existing profiles and relationships with inline source IDs (`[S-...]`).
 - Never silently overwrite conflicting dates, ages, places, or spellings—preserve variants and record conflicts under `## Recorded Discrepancies`.
 - Log unresolved questions or conflicting leads in `workspace/HYPOTHESES.md`.
 
