@@ -172,6 +172,59 @@ def test_guard_boundaries_blocks_artifacts_and_asks_on_notes(tmp_path: Path) -> 
     )
     assert res_example_rm["decision"] == "allow"
 
+    # Direct shell cp into artifacts/ -> deny (suggests genealogy add-artifact)
+    res_cp = _run_hook(
+        GUARD_SCRIPT,
+        {
+            "workspacePaths": [str(gen_repo)],
+            "cwd": str(gen_repo),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "cp /tmp/upload.png artifacts/1910_census.png"},
+            },
+        },
+    )
+    assert res_cp["decision"] == "deny"
+    assert "add-artifact" in res_cp["reason"]
+
+    # Sanctioned add-only CLI helper -> allow
+    res_add = _run_hook(
+        GUARD_SCRIPT,
+        {
+            "workspacePaths": [str(gen_repo)],
+            "cwd": str(gen_repo),
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": (
+                        "genealogy add-artifact /tmp/upload.png "
+                        "--name 1910_census.png --source S-1910-CENSUS-WEST"
+                    )
+                },
+            },
+        },
+    )
+    assert res_add["decision"] == "allow"
+
+    # Chaining add-artifact with destructive command on artifacts/ -> still deny
+    res_add_chained = _run_hook(
+        GUARD_SCRIPT,
+        {
+            "workspacePaths": [str(gen_repo)],
+            "cwd": str(gen_repo),
+            "toolCall": {
+                "name": "run_command",
+                "args": {
+                    "CommandLine": (
+                        "genealogy add-artifact /tmp/upload.png --name 1910_census.png "
+                        "&& rm -f artifacts/old.png"
+                    )
+                },
+            },
+        },
+    )
+    assert res_add_chained["decision"] == "deny"
+
 
 def test_validate_on_stop_hook(tmp_path: Path) -> None:
     # Valid non-empty dataset -> allow stop ({})

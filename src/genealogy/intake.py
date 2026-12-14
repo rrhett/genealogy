@@ -277,6 +277,19 @@ class RecentArtifactCandidate:
 
 
 @dataclass
+class AddArtifactResult:
+    source_path: Path
+    dest_path: Path
+    rel_path: str
+    sha256: str
+    already_exists: bool = False
+    existing_rel_path: str | None = None
+    excluded_matches: list[dict[str, str]] = field(default_factory=list)
+    linked_source_id: str | None = None
+    source_updated: bool = False
+
+
+@dataclass
 class RenameArtifactResult:
     old_rel_path: str
     new_rel_path: str
@@ -475,6 +488,25 @@ def _ensure_within_artifacts_dir(ds: Dataset, candidate: Path) -> Path:
     return resolved
 
 
+def _copy_no_clobber(src_file: Path, dest: Path) -> None:
+    """Copy `src_file` to `dest` via atomic O_CREAT|O_EXCL so existing files are never overwritten."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_BINARY"):
+        flags |= os.O_BINARY
+    fd = os.open(dest, flags, 0o644)
+    try:
+        with os.fdopen(fd, "wb") as out_fh, src_file.open("rb") as in_fh:
+            shutil.copyfileobj(in_fh, out_fh)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        raise
+    try:
+        shutil.copystat(src_file, dest)
+    except OSError:
+        pass
+
+
 def _grab_file_to_artifacts(
     ds: Dataset,
     src_file: Path,
@@ -536,8 +568,7 @@ def _grab_file_to_artifacts(
                 counter += 1
 
     if not dry_run:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src_file, dest)
+        _copy_no_clobber(src_file, dest)
 
     return GrabScreenshotResult(
         source_path=src_file,
@@ -546,6 +577,102 @@ def _grab_file_to_artifacts(
         sha256=sha,
         already_exists=False,
         excluded_matches=excluded_matches,
+    )
+
+
+def add_artifact(
+    root: Path | str,
+    src_path: Path | str,
+    *,
+    name: str | None = None,
+    source_id: str | None = None,
+    dry_run: bool = False,
+) -> AddArtifactResult:
+    """Safely add a user-supplied file into `artifacts/` with no-clobber, lowercase naming, and SHA-256 checks.
+
+    Optionally updates `artifact_path` and `artifact_sha256` on `data/sources/<source_id>.md`.
+    """
+    ds = load_dataset(root)
+
+    raw_src = Path(src_path).expanduser()
+    if raw_src.is_absolute():
+        src_file = raw_src.resolve()
+    else:
+        cwd_candidate = (Path.cwd() / raw_src).resolve()
+        root_candidate = (ds.root / raw_src).resolve()
+        src_file = cwd_candidate if cwd_candidate.is_file() else root_candidate
+
+    if not src_file.is_file():
+        raise FileNotFoundError(f"Source file not found: {src_path}")
+
+    # Normalize destination name to lowercase and preserve extension if omitted
+    raw_name = name if name is not None else src_file.name
+    rel_target = _normalize_relative_artifact_name(raw_name).lower()
+    if not Path(rel_target).suffix and src_file.suffix:
+        rel_target = f"{rel_target}{src_file.suffix.lower()}"
+    planned_dest = _ensure_within_artifacts_dir(ds, ds.artifacts_dir / rel_target)
+
+    # Validate --source before touching disk
+    target_source = None
+    if source_id is not None:
+        target_source = ds.sources.get(source_id)
+        if target_source is None:
+            raise FileNotFoundError(f"Source not found: {source_id}")
+
+    # Pre-check SHA-256 and conflict against target_source before writing
+    sha = compute_sha256(src_file)
+    existing_match_rel: str | None = None
+    if ds.artifacts_dir.exists():
+        for existing in sorted(ds.artifacts_dir.rglob("*")):
+            if existing.is_file() and not existing.name.startswith("."):
+                if compute_sha256(existing) == sha:
+                    existing_match_rel = ds.logical_artifact_path(existing)
+                    break
+
+    effective_rel_path = (
+        existing_match_rel
+        if existing_match_rel is not None
+        else ds.logical_artifact_path(planned_dest)
+    )
+
+    if target_source is not None and target_source.data.artifact_path:
+        if target_source.data.artifact_path != effective_rel_path:
+            raise ValueError(
+                f"Source '{source_id}' already links to '{target_source.data.artifact_path}' "
+                f"(refusing to overwrite with '{effective_rel_path}')."
+            )
+
+    grab_res = _grab_file_to_artifacts(
+        ds,
+        src_file,
+        name=rel_target,
+        dry_run=dry_run,
+    )
+
+    source_updated = False
+    if target_source is not None:
+        needs_update = (
+            target_source.data.artifact_path != grab_res.rel_path
+            or target_source.data.artifact_sha256 != grab_res.sha256
+        )
+        if needs_update:
+            source_updated = True
+            if not dry_run:
+                meta, body = read_markdown_frontmatter(target_source.path)
+                meta["artifact_path"] = grab_res.rel_path
+                meta["artifact_sha256"] = grab_res.sha256
+                target_source.path.write_text(render_frontmatter(meta, body), encoding="utf-8")
+
+    return AddArtifactResult(
+        source_path=grab_res.source_path,
+        dest_path=grab_res.dest_path,
+        rel_path=grab_res.rel_path,
+        sha256=grab_res.sha256,
+        already_exists=grab_res.already_exists,
+        existing_rel_path=grab_res.existing_rel_path,
+        excluded_matches=grab_res.excluded_matches,
+        linked_source_id=source_id,
+        source_updated=source_updated,
     )
 
 

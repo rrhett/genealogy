@@ -8,12 +8,13 @@ description: >-
 
 # Ingest New Scans & Notes (`/ingest`)
 
-Use this workflow whenever the user drops new scans into `artifacts/`, adds notes in `notes/`, or wants to process `RESEARCH_HANDOFF.md`.
+Use this workflow whenever the user drops new scans into `artifacts/`, uploads record images/PDFs directly in chat, adds notes in `notes/`, or wants to process `RESEARCH_HANDOFF.md`.
 
 ## Procedure
 
-### 1. Audit Context & Unlinked Artifacts
+### 1. Audit Context, Chat Uploads & Unlinked Artifacts
 - Read `AGENTS.local.md` (if present) for focus surnames, regional conventions, and privacy rules.
+- **If the user uploaded record image(s)/PDF(s) directly in chat:** Inspect the uploaded file, choose a descriptive lowercase filename (`<YYYY>_<type>_<slug>.<ext>`), and copy it safely into `artifacts/` with `genealogy add-artifact <upload_path> --name <YYYY_type_slug.ext>` (or add `--source <SOURCE_ID>` if linking to an existing source file). `add-artifact` is add-only and no-clobber, computes `artifact_sha256`, detects duplicate bytes already in `artifacts/`, and alerts if the file matches an excluded lead—so you do not need to leave `artifact_path` blank or ask the user to run manual `cp` commands.
 - Run `genealogy intake` to list unlinked files in `artifacts/`, check SHA-256 checksums against previously excluded leads (`relevance: excluded`), and automatically detect recent Screenshots/Downloads by timestamp (including any files newer than the latest file in `artifacts/`).
   - If `genealogy intake` lists suggested recent files from Screenshots or Downloads (either because `artifacts/` has no unlinked files, or because newer files were found during the current session), show the numbered candidates to the user and ask which file(s) to pull into `artifacts/` (e.g., "Would you like me to copy #1 and #2 into `artifacts/`?"). Once confirmed (or if the user already asked to grab their latest screenshot/download), run `genealogy intake --pick <numbers>` (or `genealogy grab-screenshot` / `genealogy grab-download`), then re-run `genealogy intake` to inspect the copied files.
   - If any file matches an excluded lead's SHA-256, alert the user immediately and skip re-transcribing it unless explicitly told otherwise.

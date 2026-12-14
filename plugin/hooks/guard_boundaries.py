@@ -11,7 +11,7 @@ from pathlib import Path
 
 _PATH_ARG_KEYS = ("Path", "TargetFile", "path", "file_path", "target_file")
 _DESTRUCTIVE_CMD_RE = re.compile(
-    r"(?:^|[;&|]\s*)(?:rm|mv|rmdir|unlink|truncate|chmod|chown|touch|git\s+rm)\b|"
+    r"(?:^|[;&|]\s*)(?:cp|rm|mv|rmdir|unlink|truncate|chmod|chown|touch|git\s+rm)\b|"
     r"(?:>>?|\btee\b|\bsed\s+-i|\bperl\s+-i)\s+",
     re.IGNORECASE,
 )
@@ -84,7 +84,11 @@ def evaluate(payload: dict) -> dict[str, str]:
             ):
                 return {
                     "decision": "deny",
-                    "reason": "AGENTS.md guardrail: artifacts/ is READ-ONLY and cannot be modified or deleted.",
+                    "reason": (
+                        "AGENTS.md guardrail: artifacts/ is READ-ONLY and cannot be modified, "
+                        "overwritten, or deleted. To add a new user-supplied file safely "
+                        "(add-only, no-clobber, SHA-256), use `genealogy add-artifact`."
+                    ),
                 }
             if re.search(r"(?:^|[\s'\"`])(?:\./)?notes(?:/|[\s'\"`]|$)", cmd) or str(notes_dir) in cmd:
                 return {

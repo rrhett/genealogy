@@ -10,6 +10,7 @@ import pytest
 
 from genealogy.cli import main
 from genealogy.intake import (
+    add_artifact,
     grab_download,
     grab_screenshot,
     rename_artifact,
@@ -432,3 +433,132 @@ def test_intake_surfaces_downloads_newer_than_existing_artifacts(
     capsys.readouterr()
     assert (art_dir / "1910_census_p1.pdf").is_file()
     assert (art_dir / "1910_census_p2.pdf").is_file()
+
+
+def test_add_artifact_no_clobber_lowercase_dedup_and_source_link(
+    tmp_path: Path, capsys
+) -> None:
+    repo = tmp_path / "repo"
+    (repo / "artifacts").mkdir(parents=True)
+    src_dir = repo / "data" / "sources"
+    src_dir.mkdir(parents=True)
+
+    # Existing source without artifact_path
+    source_file = src_dir / "S-1910-CENSUS-WEST.md"
+    source_file.write_text(
+        "---\n"
+        "id: S-1910-CENSUS-WEST\n"
+        "title: 1910 U.S. Federal Census\n"
+        "record_type: census\n"
+        "date: '1910-04-22'\n"
+        "source_type: original\n"
+        "information_type: undetermined\n"
+        "---\n"
+        "## Formal Citation\n1910 census.\n",
+        encoding="utf-8",
+    )
+
+    uploads = tmp_path / "chat_uploads"
+    uploads.mkdir()
+    upload1 = uploads / "IMG_1910_Census.PNG"
+    upload1.write_bytes(b"census-page-1-bytes")
+
+    # Dry-run previews without writing artifact or updating source
+    res_dry = add_artifact(
+        repo,
+        upload1,
+        name="1910_Census_West_TN",
+        source_id="S-1910-CENSUS-WEST",
+        dry_run=True,
+    )
+    assert res_dry.rel_path == "artifacts/1910_census_west_tn.png"
+    assert res_dry.source_updated is True
+    assert not (repo / "artifacts" / "1910_census_west_tn.png").exists()
+    meta_before, _ = read_markdown_frontmatter(source_file)
+    assert not meta_before.get("artifact_path")
+
+    # Real run via CLI: lowercases name, preserves extension, links source, outputs JSON
+    rc = main(
+        [
+            "add-artifact",
+            str(upload1),
+            "--name",
+            "1910_Census_West_TN",
+            "--source",
+            "S-1910-CENSUS-WEST",
+            "--root",
+            str(repo),
+            "--json",
+        ]
+    )
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["rel_path"] == "artifacts/1910_census_west_tn.png"
+    assert payload["already_exists"] is False
+    assert payload["linked_source_id"] == "S-1910-CENSUS-WEST"
+    assert payload["source_updated"] is True
+    assert (repo / "artifacts" / "1910_census_west_tn.png").read_bytes() == b"census-page-1-bytes"
+
+    meta_after, _ = read_markdown_frontmatter(source_file)
+    assert meta_after["artifact_path"] == "artifacts/1910_census_west_tn.png"
+    assert meta_after["artifact_sha256"] == payload["sha256"]
+
+    # Re-adding identical bytes deduplicates instead of creating a second file
+    upload1_copy = uploads / "Duplicate_Copy.PNG"
+    upload1_copy.write_bytes(b"census-page-1-bytes")
+    res_dup = add_artifact(
+        repo,
+        upload1_copy,
+        name="another_name.png",
+        source_id="S-1910-CENSUS-WEST",
+    )
+    assert res_dup.already_exists is True
+    assert res_dup.existing_rel_path == "artifacts/1910_census_west_tn.png"
+    assert res_dup.source_updated is False
+    assert not (repo / "artifacts" / "another_name.png").exists()
+
+    # No-clobber: different bytes targeting an existing filename MUST fail
+    upload2 = uploads / "Different_Scan.png"
+    upload2.write_bytes(b"different-page-bytes")
+    with pytest.raises(FileExistsError):
+        add_artifact(repo, upload2, name="1910_census_west_tn.png")
+    # Original artifact untouched
+    assert (repo / "artifacts" / "1910_census_west_tn.png").read_bytes() == b"census-page-1-bytes"
+
+    # Refuses to overwrite an existing conflicting artifact_path on --source (and does not copy file)
+    with pytest.raises(ValueError, match="already links"):
+        add_artifact(repo, upload2, name="1910_census_west_p2.png", source_id="S-1910-CENSUS-WEST")
+    assert not (repo / "artifacts" / "1910_census_west_p2.png").exists()
+
+    # Refuses missing --source before copying file
+    with pytest.raises(FileNotFoundError, match="Source not found"):
+        add_artifact(repo, upload2, name="1910_census_west_p2.png", source_id="S-NO-SUCH-SOURCE")
+    assert not (repo / "artifacts" / "1910_census_west_p2.png").exists()
+
+    # Excluded lead detection surfaces warning on CLI output
+    excluded_upload = uploads / "Wrong_Person.JPG"
+    excluded_upload.write_bytes(b"wrong-person-scan")
+    res_ex_init = add_artifact(repo, excluded_upload)
+    assert res_ex_init.rel_path == "artifacts/wrong_person.jpg"
+    (src_dir / "S-1910-CENSUS-WRONG.md").write_text(
+        "---\n"
+        "id: S-1910-CENSUS-WRONG\n"
+        "title: Wrong Person Census\n"
+        "record_type: census\n"
+        "date: '1910'\n"
+        "artifact_path: artifacts/wrong_person.jpg\n"
+        f"artifact_sha256: {res_ex_init.sha256}\n"
+        "source_type: original\n"
+        "information_type: undetermined\n"
+        "relevance: excluded\n"
+        "excluded_for: [I-WEST-CLAUDE-1886]\n"
+        "exclusion_reason: Different family\n"
+        "---\n"
+        "## Formal Citation\nWrong family.\n",
+        encoding="utf-8",
+    )
+    rc_ex = main(["add-artifact", str(excluded_upload), "--root", str(repo)])
+    assert rc_ex == 0
+    ex_out = capsys.readouterr().out
+    assert "EXCLUDED" in ex_out
+    assert "S-1910-CENSUS-WRONG" in ex_out

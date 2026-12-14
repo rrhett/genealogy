@@ -13,14 +13,16 @@ description: >-
 Use this runbook whenever ingesting or transcribing scans from `artifacts/` into canonical source files under `data/sources/`.
 
 ## Hard Boundaries
-- **Never modify or delete** any file in `artifacts/` (read-only). Only rename generic/screenshot filenames with explicit user confirmation via `genealogy rename-artifact` before creating the linked source record.
+- **Never modify, overwrite, or delete** any file in `artifacts/` (read-only). To copy a user-supplied chat upload into `artifacts/` safely (add-only, no-clobber, lowercase, SHA-256), use `genealogy add-artifact <src_path> --name <YYYY_type_slug.ext> [--source <SOURCE_ID>]`. Only rename generic/screenshot filenames with explicit user confirmation via `genealogy rename-artifact` before creating the linked source record.
 - **Never silently correct** original spelling, phonetic variants, crossed-out text, or conflicting ages/dates. Record everything verbatim and log discrepancies separately.
 - **Always capture the whole context:** full household, adjoining dwellings/families (FAN Club), marginalia, stamps, signatures, and informants.
 
 ## Step-by-Step Procedure
 
 ### 1. Audit Unlinked Artifacts & Capture SHA-256
-Run intake first to identify unlinked files in `artifacts/` and obtain their exact 64-character lowercase SHA-256 digests:
+If the user uploaded an image or PDF directly in chat (outside `artifacts/`), ingest it safely first with `genealogy add-artifact <upload_path> --name <YYYY_type_slug.ext> [--source <SOURCE_ID>]` to save a local copy and obtain its SHA-256 digest.
+
+Otherwise, run intake first to identify unlinked files in `artifacts/` and obtain their exact 64-character lowercase SHA-256 digests:
 
 ```bash
 genealogy intake

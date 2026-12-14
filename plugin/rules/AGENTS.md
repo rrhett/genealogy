@@ -18,7 +18,8 @@ You must strictly respect directory ownership (enforced mechanically by lifecycl
 
 1. `artifacts/` (or configured `artifacts_dir` in `.genealogy.yaml` / `GENEALOGY_ARTIFACTS_DIR`) (**READ-ONLY — NEVER MODIFY OR DELETE**)
    - Contains raw primary documents (JPG, PNG, PDF scans of census pages, vital records, obituaries, maps).
-   - You may read these files (via vision/OCR), never alter file contents, and only rename generic/screenshot filenames with user confirmation via `genealogy rename-artifact` before linking/committing.
+   - You may read these files (via vision/OCR) and never alter, overwrite, or delete existing files.
+   - To add a new user-supplied file (e.g., a chat upload or local scan) safely without clobbering, use the sanctioned add-only CLI helpers (`genealogy add-artifact <src_path> --name <YYYY_type_slug.ext> [--source <SOURCE_ID>]`, `genealogy grab-screenshot`, `genealogy grab-download`, or `genealogy intake --pick`)—never direct shell `cp`/`mv`/`rm` or file-write tools. Only rename generic/screenshot filenames with user confirmation via `genealogy rename-artifact` before linking/committing.
 2. `notes/` (**HUMAN-OWNED — READ-ONLY UNLESS EXPLICITLY INSTRUCTED**)
    - Contains the user's personal research logs, intuition, family lore, and offline notes.
    - Read this directory for context and leads; **never modify, reorganize, or overwrite files in `notes/`** unless the user explicitly asks you to edit a specific file.
@@ -222,6 +223,7 @@ Top-level YAML keys are strictly validated (`genealogy validate` rejects unknown
 6. **CLI Quick Reference:**
    - `genealogy validate` — Validate `data/` schema, links, biology, and GPS standards.
    - `genealogy intake [--scaffold] [--url URL]` — Audit `artifacts/` checksums and scaffold missing source stubs.
+   - `genealogy add-artifact <src_path> [--name <YYYY_type_slug.ext>] [--source <SOURCE_ID>]` — Safely copy a user-supplied file (such as a chat upload) into `artifacts/` (add-only, no-clobber, auto-lowercased, SHA-256 deduplicated, with optional source linking).
    - `genealogy add-link <SOURCE_ID> <URL>` — Auto-parse and attach Ancestry, FamilySearch, Newspapers.com, Find a Grave, Fold3, LoC, NARA, or WikiTree URLs to a source file.
    - `genealogy stats` — Summarize individuals, sources, relationships, and unlinked artifacts.
    - `genealogy build-db` / `genealogy query "<text>" --fts` — Compile and search SQLite + FTS5.

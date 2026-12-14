@@ -38,8 +38,10 @@ from genealogy.constraints import evaluate_all_constraints
 from genealogy.db import build_sqlite, run_sql_query, search_fts
 from genealogy.gedcom import export_gedcom, import_gedcom
 from genealogy.intake import (
+    AddArtifactResult,
     GrabScreenshotResult,
     RecentArtifactCandidate,
+    add_artifact,
     grab_candidates_by_indices,
     grab_download,
     grab_screenshot,
@@ -454,6 +456,66 @@ def _cmd_grab_screenshot(args: argparse.Namespace) -> int:
 
 def _cmd_grab_download(args: argparse.Namespace) -> int:
     return _cmd_grab_artifact(args, kind="download")
+
+
+def _add_artifact_result_to_dict(res: AddArtifactResult, *, dry_run: bool) -> dict[str, Any]:
+    return {
+        "source_path": str(res.source_path),
+        "dest_path": str(res.dest_path),
+        "rel_path": res.rel_path,
+        "sha256": res.sha256,
+        "already_exists": res.already_exists,
+        "existing_rel_path": res.existing_rel_path,
+        "excluded_matches": res.excluded_matches,
+        "linked_source_id": res.linked_source_id,
+        "source_updated": res.source_updated,
+        "dry_run": dry_run,
+    }
+
+
+def _cmd_add_artifact(args: argparse.Namespace) -> int:
+    try:
+        res = add_artifact(
+            args.root,
+            args.src_path,
+            name=args.name,
+            source_id=args.source,
+            dry_run=args.dry_run,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
+        print(f"add-artifact error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(json.dumps(_add_artifact_result_to_dict(res, dry_run=args.dry_run), indent=2))
+        return 0
+
+    if res.already_exists:
+        print(f"Artifact already present in artifacts/: {res.existing_rel_path}")
+        print(f"  Source: {res.source_path}")
+        print(f"  SHA256: {res.sha256}")
+    else:
+        verb = "Would add" if args.dry_run else "Added"
+        print(f"{verb} artifact -> {res.rel_path}")
+        print(f"  From:   {res.source_path}")
+        print(f"  To:     {res.dest_path}")
+        print(f"  SHA256: {res.sha256}")
+
+    if res.linked_source_id:
+        if res.source_updated:
+            link_verb = "Would link" if args.dry_run else "Linked"
+            print(f"  {link_verb} source: {res.linked_source_id}")
+        else:
+            print(f"  Source already linked: {res.linked_source_id}")
+
+    if res.excluded_matches:
+        print("WARNING — Artifact matches previously EXCLUDED mistaken lead(s):")
+        for m in res.excluded_matches:
+            print(
+                f"  {m['source_id']} (excluded for: {m['excluded_for'] or 'n/a'} — {m['reason']})"
+            )
+
+    return 0
 
 
 def _cmd_rename_artifact(args: argparse.Namespace) -> int:
@@ -1455,6 +1517,30 @@ def build_parser() -> argparse.ArgumentParser:
         "Optional download file or directory (auto-detects OS Downloads folders if omitted)",
     )
     p_grab_dl.set_defaults(func=_cmd_grab_download)
+
+    # add-artifact
+    p_add_art = sub.add_parser(
+        "add-artifact",
+        help="Safely copy a user-supplied file into artifacts/ (add-only, no-clobber, lowercase, SHA-256)",
+    )
+    p_add_art.add_argument(
+        "src_path",
+        help="Path to the source file to copy into artifacts/ (e.g., chat upload or local scan)",
+    )
+    p_add_art.add_argument(
+        "--name",
+        default=None,
+        help="Destination filename inside artifacts/ (auto-lowercased; preserves extension if omitted)",
+    )
+    p_add_art.add_argument(
+        "--source",
+        default=None,
+        help="Optional Source ID (e.g., S-1910-CENSUS-WEST-COCKE-TN) to update with artifact_path and artifact_sha256",
+    )
+    p_add_art.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    p_add_art.add_argument("--dry-run", action="store_true", help="Preview copy without writing")
+    p_add_art.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    p_add_art.set_defaults(func=_cmd_add_artifact)
 
     # rename-artifact
     p_ren = sub.add_parser(
