@@ -35,7 +35,7 @@ from genealogy.apis.wikitree import (
 )
 from genealogy.completion import generate_completion
 from genealogy.constraints import evaluate_all_constraints
-from genealogy.db import build_sqlite, run_sql_query, search_fts
+from genealogy.db import build_sqlite, lookup_records, run_sql_query, search_fts
 from genealogy.gedcom import export_gedcom, import_gedcom
 from genealogy.intake import (
     AddArtifactResult,
@@ -52,6 +52,8 @@ from genealogy.intake import (
     suggest_recent_artifacts,
 )
 from genealogy.loader import load_dataset
+from genealogy.mutations import add_relationship_edge, apply_batch, parse_payload_text
+from genealogy.schema import get_schema_json, render_schema_template
 from genealogy.timeline import build_timeline_markdown, render_tree
 from genealogy.urls import add_link_to_source
 from genealogy.validator import validate_dataset
@@ -61,8 +63,22 @@ from genealogy.workspace import init_workspace, is_workspace_dir, upgrade_worksp
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     report = validate_dataset(args.root, skip_artifacts=args.skip_artifacts)
+    passed = report.is_valid(strict=args.strict)
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
+    elif args.quiet:
+        status = "PASS" if passed else "FAIL"
+        print(
+            f"{status}: {report.individuals_count} individuals, "
+            f"{report.sources_count} sources, "
+            f"{report.relationships_count} relationships "
+            f"({len(report.errors)} error(s), {len(report.warnings)} warning(s))"
+        )
+        if not passed:
+            shown = report.issues if args.strict else report.errors
+            for issue in shown:
+                loc = f" ({issue.path})" if issue.path else ""
+                print(f"  [{issue.severity.upper()}] {issue.code}{loc}: {issue.message}")
     else:
         print(
             f"Validated {report.root}: "
@@ -79,7 +95,7 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             print(
                 f"Summary: {len(report.errors)} error(s), {len(report.warnings)} warning(s)."
             )
-    return 0 if report.is_valid(strict=args.strict) else 1
+    return 0 if passed else 1
 
 
 def _format_mtime(mtime: float) -> str:
@@ -233,6 +249,13 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         return 0
 
     report = scan_artifacts(args.root)
+    unlinked_only = getattr(args, "unlinked_only", False)
+    no_suggestions = getattr(args, "no_suggestions", False)
+    display_artifacts = [
+        a
+        for a in report.artifacts
+        if (not unlinked_only) or (not a.linked_sources) or a.hash_mismatches or a.excluded_matches
+    ]
     if args.json and not args.scaffold:
         data: dict[str, Any] = {
             "root": str(report.root),
@@ -250,20 +273,21 @@ def _cmd_intake(args: argparse.Namespace) -> int:
                     "hash_mismatches": a.hash_mismatches,
                     "excluded_matches": a.excluded_matches,
                 }
-                for a in report.artifacts
+                for a in display_artifacts
             ],
         }
-        if not report.unlinked:
-            candidates = suggest_recent_artifacts(args.root, limit=5)
-            data["suggestions"] = [_candidate_to_dict(c) for c in candidates]
-            newer = [c for c in candidates if c.newer_than_latest_artifact]
-            if newer:
-                data["newer_candidates"] = [_candidate_to_dict(c) for c in newer]
-        else:
-            candidates = suggest_recent_artifacts(args.root, limit=5)
-            newer = [c for c in candidates if c.newer_than_latest_artifact]
-            if newer:
-                data["newer_candidates"] = [_candidate_to_dict(c) for c in newer]
+        if not no_suggestions:
+            if not report.unlinked:
+                candidates = suggest_recent_artifacts(args.root, limit=5)
+                data["suggestions"] = [_candidate_to_dict(c) for c in candidates]
+                newer = [c for c in candidates if c.newer_than_latest_artifact]
+                if newer:
+                    data["newer_candidates"] = [_candidate_to_dict(c) for c in newer]
+            else:
+                candidates = suggest_recent_artifacts(args.root, limit=5)
+                newer = [c for c in candidates if c.newer_than_latest_artifact]
+                if newer:
+                    data["newer_candidates"] = [_candidate_to_dict(c) for c in newer]
         print(json.dumps(data, indent=2))
         return 0
 
@@ -271,7 +295,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
         f"Artifacts under {report.root / 'artifacts'}: "
         f"{len(report.artifacts)} total, {len(report.linked)} linked, {len(report.unlinked)} unlinked"
     )
-    for art in report.artifacts:
+    for art in display_artifacts:
         status = f"linked -> {', '.join(art.linked_sources)}" if art.linked_sources else "UNLINKED"
         mismatch = f" [HASH MISMATCH: {', '.join(art.hash_mismatches)}]" if art.hash_mismatches else ""
         ex_flag = (
@@ -280,6 +304,9 @@ def _cmd_intake(args: argparse.Namespace) -> int:
             else ""
         )
         print(f"  {art.rel_path}  sha256={art.sha256[:12]}...  ({status}){mismatch}{ex_flag}")
+    if unlinked_only and len(display_artifacts) < len(report.artifacts):
+        omitted = len(report.artifacts) - len(display_artifacts)
+        print(f"  ({omitted} linked artifact(s) omitted; drop --unlinked-only to list all)")
 
     if report.excluded_duplicates:
         print("WARNING — Artifact matches previously EXCLUDED mistaken lead(s):")
@@ -312,7 +339,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
             for sid, dest in created:
                 print(f"  {verb} {sid} -> {dest}")
 
-    if not report.unlinked:
+    if not no_suggestions and not report.unlinked:
         state_msg = (
             "No artifacts found in artifacts/."
             if not report.artifacts
@@ -348,7 +375,7 @@ def _cmd_intake(args: argparse.Namespace) -> int:
                     return 1
                 for r in results:
                     _print_grab_result(r, label="Artifact", kind="recent file", dry_run=args.dry_run)
-    else:
+    elif not no_suggestions and report.unlinked:
         candidates = suggest_recent_artifacts(args.root, limit=5)
         newer = [c for c in candidates if c.newer_than_latest_artifact]
         if newer:
@@ -643,8 +670,74 @@ def _cmd_query(args: argparse.Namespace) -> int:
             print(f"[{row['entity_type']}] {row['entity_id']} — {row['title']}")
             if row.get("snippet"):
                 print(f"    {row['snippet']}")
+        elif args.compact:
+            parts = [f"{k}={v}" for k, v in row.items() if v not in (None, "", "[]", "{}")]
+            print(" | ".join(parts))
         else:
             print(json.dumps(row))
+    return 0
+
+
+def _fmt_vital(v: dict[str, Any] | None) -> str:
+    if not v:
+        return "?"
+    date = v.get("date") or "?"
+    place = v.get("place")
+    return f"{date} ({place})" if place else str(date)
+
+
+def _cmd_lookup(args: argparse.Namespace) -> int:
+    rows = lookup_records(
+        args.root,
+        terms=args.terms,
+        surname=args.surname,
+        year=args.year,
+        window=args.window,
+        status=args.status,
+        with_family=not args.no_family,
+        with_events=args.with_events,
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(rows, indent=2))
+        return 0
+    if not rows:
+        print("No matching individuals found.")
+        return 0
+    for rec in rows:
+        b_str = _fmt_vital(rec.get("birth"))
+        d_str = _fmt_vital(rec.get("death"))
+        living_tag = ", living" if rec.get("living") else ""
+        print(
+            f"{rec['id']} | {rec['primary_name']} ({rec['sex']}, {rec['status']}{living_tag}) "
+            f"| b. {b_str} | d. {d_str}"
+        )
+        if rec.get("name_variants"):
+            print(f"  Variants: {', '.join(rec['name_variants'])}")
+        if not args.no_family:
+            if rec.get("parents"):
+                p_list = ", ".join(f"{p['id']} ({p['name']}) [{p['confidence']}]" for p in rec["parents"])
+                print(f"  Parents: {p_list}")
+            if rec.get("spouses"):
+                s_parts = []
+                for sp in rec["spouses"]:
+                    dt = f", m. {sp['date']}" if sp.get("date") else ""
+                    s_parts.append(f"{sp['id']} ({sp['name']}{dt}) [{sp['confidence']}]")
+                print(f"  Spouses: {', '.join(s_parts)}")
+            if rec.get("children"):
+                c_list = ", ".join(f"{c['id']} ({c['name']}) [{c['confidence']}]" for c in rec["children"])
+                print(f"  Children: {c_list}")
+        if args.with_events and rec.get("events"):
+            for ev in rec["events"]:
+                ev_parts = [ev["type"], ev.get("date") or "undated"]
+                if ev.get("place"):
+                    ev_parts.append(ev["place"])
+                if ev.get("description"):
+                    ev_parts.append(ev["description"])
+                print(f"  Event: {' | '.join(ev_parts)}")
+        srcs = rec.get("sources") or []
+        if srcs:
+            print(f"  Sources ({len(srcs)}): {', '.join(srcs)}")
     return 0
 
 
@@ -889,6 +982,45 @@ def _cmd_constraints(args: argparse.Namespace) -> int:
     return 0
 
 
+_GAP_SECTIONS = (
+    "census",
+    "vital",
+    "promotion",
+    "discrepancies",
+    "consanguineous",
+    "constraints",
+    "marriage",
+    "excluded",
+)
+
+
+def _filter_gaps_for_person(gaps: dict[str, Any], person_id: str) -> dict[str, Any]:
+    out = dict(gaps)
+    out["census_gaps"] = [r for r in gaps["census_gaps"] if r.get("individual_id") == person_id]
+    out["record_gaps"] = [r for r in gaps.get("record_gaps", []) if r.get("individual_id") == person_id]
+    out["promotion_ready"] = [r for r in gaps["promotion_ready"] if r.get("individual_id") == person_id]
+    out["discrepancies"] = [r for r in gaps["discrepancies"] if r.get("individual_id") == person_id]
+    out["consanguineous_marriages"] = [
+        r
+        for r in gaps["consanguineous_marriages"]
+        if person_id in {r.get("person_a"), r.get("person_b")}
+    ]
+    out["relationship_constraints"] = [
+        r
+        for r in gaps.get("relationship_constraints", [])
+        if person_id in {r.get("person_1"), r.get("person_2")}
+    ]
+    out["marriage_ceremony_gaps"] = [
+        r
+        for r in gaps.get("marriage_ceremony_gaps", [])
+        if person_id in {r.get("person_1"), r.get("person_2")}
+    ]
+    out["excluded_sources"] = [
+        r for r in gaps["excluded_sources"] if person_id in (r.get("excluded_for") or [])
+    ]
+    return out
+
+
 def _cmd_gaps(args: argparse.Namespace) -> int:
     reg_list = (
         [r.strip().lower() for r in args.regions.split(",") if r.strip()]
@@ -896,44 +1028,154 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
         else None
     )
     gaps = compute_research_gaps(args.root, regions=reg_list)
-    if args.json:
-        print(json.dumps(gaps, indent=2))
-        return 0
-    print(f"Research Gap & Audit Report ({gaps['root']})")
-    print(f"\nMissing Regional National Censuses: {len(gaps['census_gaps'])} person(s)")
-    for row in gaps["census_gaps"]:
-        miss = ", ".join(str(y) for y in row["missing_censuses"])
-        cov = ", ".join(str(y) for y in row["covered_censuses"]) or "none"
-        reg_lbl = "/".join(row.get("regions") or [])
-        print(f"  - {row['primary_name']} ({row['individual_id']}, {row['lifespan']}) [{reg_lbl}]")
-        print(f"    Covered: {cov} | Missing: {miss}")
+    if args.person:
+        gaps = _filter_gaps_for_person(gaps, args.person)
 
-    if gaps.get("record_gaps"):
+    selected: set[str] | None = None
+    if args.section:
+        selected = set()
+        for raw in args.section:
+            for item in raw.split(","):
+                tok = item.strip().lower()
+                if not tok:
+                    continue
+                if tok not in _GAP_SECTIONS:
+                    print(
+                        f"Unknown --section '{tok}'. Expected one of: {', '.join(_GAP_SECTIONS)}.",
+                        file=sys.stderr,
+                    )
+                    return 2
+                selected.add(tok)
+
+    def _want(sec: str) -> bool:
+        return selected is None or sec in selected
+
+    limit: int | None = args.limit
+    if args.summary and limit is None:
+        limit = 5
+
+    def _cap(items: list[Any]) -> tuple[list[Any], int]:
+        if limit is None or len(items) <= limit:
+            return items, 0
+        return items[:limit], len(items) - limit
+
+    if args.json:
+        payload: dict[str, Any] = {"root": gaps["root"]}
+        if args.person:
+            payload["person"] = args.person
+        if args.summary:
+            payload["counts"] = {
+                "census_gaps": len(gaps["census_gaps"]),
+                "record_gaps": len(gaps.get("record_gaps", [])),
+                "promotion_ready": len(gaps["promotion_ready"]),
+                "discrepancies": len(gaps["discrepancies"]),
+                "consanguineous_marriages": len(gaps["consanguineous_marriages"]),
+                "relationship_constraints": len(gaps.get("relationship_constraints", [])),
+                "marriage_ceremony_gaps": len(gaps.get("marriage_ceremony_gaps", [])),
+                "pending_sources": len(gaps["pending_sources"]),
+                "excluded_sources": len(gaps["excluded_sources"]),
+            }
+        section_keys = {
+            "census": "census_gaps",
+            "vital": "record_gaps",
+            "promotion": "promotion_ready",
+            "discrepancies": "discrepancies",
+            "consanguineous": "consanguineous_marriages",
+            "constraints": "relationship_constraints",
+            "marriage": "marriage_ceremony_gaps",
+            "excluded": "excluded_sources",
+        }
+        for sec, key in section_keys.items():
+            if _want(sec):
+                items, _ = _cap(gaps.get(key, []))
+                payload[key] = items
+        if selected is None or "excluded" in selected:
+            payload["pending_sources"] = gaps["pending_sources"]
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    scope_note = f" [person={args.person}]" if args.person else ""
+    if args.summary:
+        print(f"Research Gap Summary ({gaps['root']}){scope_note}")
+        print(
+            f"  Counts: census={len(gaps['census_gaps'])}, "
+            f"vital={len(gaps.get('record_gaps', []))}, "
+            f"promotion_ready={len(gaps['promotion_ready'])}, "
+            f"discrepancies={len(gaps['discrepancies'])}, "
+            f"consanguineous={len(gaps['consanguineous_marriages'])}, "
+            f"constraints={len(gaps.get('relationship_constraints', []))}, "
+            f"marriage_ceremony={len(gaps.get('marriage_ceremony_gaps', []))}, "
+            f"pending={len(gaps['pending_sources'])}, "
+            f"excluded={len(gaps['excluded_sources'])}"
+        )
+    else:
+        print(f"Research Gap & Audit Report ({gaps['root']}){scope_note}")
+
+    if _want("census"):
+        rows, more = _cap(gaps["census_gaps"])
+        if not args.summary or rows:
+            print(f"\nMissing Regional National Censuses: {len(gaps['census_gaps'])} person(s)")
+            for row in rows:
+                miss = ", ".join(str(y) for y in row["missing_censuses"])
+                cov = ", ".join(str(y) for y in row["covered_censuses"]) or "none"
+                reg_lbl = "/".join(row.get("regions") or [])
+                if args.summary:
+                    print(
+                        f"  - {row['primary_name']} ({row['individual_id']}, {row['lifespan']}): missing {miss}"
+                    )
+                else:
+                    print(
+                        f"  - {row['primary_name']} ({row['individual_id']}, {row['lifespan']}) [{reg_lbl}]"
+                    )
+                    print(f"    Covered: {cov} | Missing: {miss}")
+            if more:
+                print(f"  ... and {more} more (use --section census without --limit to view all)")
+
+    if _want("vital") and gaps.get("record_gaps"):
+        rows, more = _cap(gaps["record_gaps"])
         print(f"\nMissing Parish / Civil Vital Records: {len(gaps['record_gaps'])} person(s)")
-        for rg in gaps["record_gaps"]:
+        for rg in rows:
             reg_lbl = "/".join(rg.get("regions") or [])
             print(f"  - {rg['primary_name']} ({rg['individual_id']}) [{reg_lbl}]: {'; '.join(rg['missing_records'])}")
+        if more:
+            print(f"  ... and {more} more (use --section vital without --limit to view all)")
 
-    print(f"\nPromotion-Ready Tentative Profiles (>=2 original sources): {len(gaps['promotion_ready'])}")
-    for pr in gaps["promotion_ready"]:
-        print(f"  - {pr['primary_name']} ({pr['individual_id']}): {', '.join(pr['non_compiled_sources'])}")
+    if _want("promotion"):
+        rows, more = _cap(gaps["promotion_ready"])
+        if not args.summary or rows:
+            print(f"\nPromotion-Ready Tentative Profiles (>=2 original sources): {len(gaps['promotion_ready'])}")
+            for pr in rows:
+                print(f"  - {pr['primary_name']} ({pr['individual_id']}): {', '.join(pr['non_compiled_sources'])}")
+            if more:
+                print(f"  ... and {more} more")
 
-    print(f"\nRecorded Discrepancies: {len(gaps['discrepancies'])}")
-    for d in gaps["discrepancies"]:
-        print(f"  - {d['primary_name']} ({d['individual_id']}): {d['note']}")
+    if _want("discrepancies"):
+        rows, more = _cap(gaps["discrepancies"])
+        if not args.summary or rows:
+            print(f"\nRecorded Discrepancies: {len(gaps['discrepancies'])}")
+            for d in rows:
+                print(f"  - {d['primary_name']} ({d['individual_id']}): {d['note']}")
+            if more:
+                print(f"  ... and {more} more")
 
-    print(f"\nConsanguineous Marriages Detected: {len(gaps['consanguineous_marriages'])}")
-    for cm in gaps["consanguineous_marriages"]:
-        print(
-            f"  - {cm['person_a_name']} & {cm['person_b_name']}: "
-            f"r={cm['wright_relationship']:.4f} ({cm['path_count']} shared blood path(s))"
-        )
-        if cm.get("recommended_record"):
-            print(f"    Tip: {cm['recommended_record']}")
+    if _want("consanguineous"):
+        rows, more = _cap(gaps["consanguineous_marriages"])
+        if not args.summary or rows:
+            print(f"\nConsanguineous Marriages Detected: {len(gaps['consanguineous_marriages'])}")
+            for cm in rows:
+                print(
+                    f"  - {cm['person_a_name']} & {cm['person_b_name']}: "
+                    f"r={cm['wright_relationship']:.4f} ({cm['path_count']} shared blood path(s))"
+                )
+                if cm.get("recommended_record") and not args.summary:
+                    print(f"    Tip: {cm['recommended_record']}")
+            if more:
+                print(f"  ... and {more} more")
 
-    if gaps.get("relationship_constraints"):
+    if _want("constraints") and gaps.get("relationship_constraints"):
+        rows, more = _cap(gaps["relationship_constraints"])
         print(f"\nUnresolved Relationship Constraints: {len(gaps['relationship_constraints'])}")
-        for rc in gaps["relationship_constraints"]:
+        for rc in rows:
             print(
                 f"  - [{rc['status'].upper()}] {rc['constraint_id']}: "
                 f"{rc['person_1_name']} (steps={rc['steps_1']}) <-> "
@@ -941,10 +1183,13 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
             )
             for ded in rc.get("deductions", []):
                 print(f"      * [{ded['code']}] {ded['message']}")
+        if more:
+            print(f"  ... and {more} more")
 
-    if gaps.get("marriage_ceremony_gaps"):
+    if _want("marriage") and gaps.get("marriage_ceremony_gaps"):
+        rows, more = _cap(gaps["marriage_ceremony_gaps"])
         print(f"\nMarriage Investigations Missing Ceremony Record: {len(gaps['marriage_ceremony_gaps'])}")
-        for mg in gaps["marriage_ceremony_gaps"]:
+        for mg in rows:
             if mg.get("person_2"):
                 couple = f"{mg['person_1_name']} ({mg['person_1']}) & {mg['person_2_name']} ({mg['person_2']})"
             else:
@@ -956,13 +1201,130 @@ def _cmd_gaps(args: argparse.Namespace) -> int:
                 else ""
             )
             print(f"  - {couple} (investigation: {inv_dt}{rel_info})")
-            if mg.get("recommended_record"):
+            if mg.get("recommended_record") and not args.summary:
                 print(f"    Tip: {mg['recommended_record']}")
+        if more:
+            print(f"  ... and {more} more")
 
-    print(f"\nPending Sources: {len(gaps['pending_sources'])} | Excluded Leads: {len(gaps['excluded_sources'])}")
-    for ex in gaps["excluded_sources"]:
-        print(f"  - [EXCLUDED] {ex['source_id']}: {ex['title']} ({ex['exclusion_reason']})")
+    if _want("excluded") and not args.summary:
+        rows, more = _cap(gaps["excluded_sources"])
+        print(f"\nPending Sources: {len(gaps['pending_sources'])} | Excluded Leads: {len(gaps['excluded_sources'])}")
+        for ex in rows:
+            print(f"  - [EXCLUDED] {ex['source_id']}: {ex['title']} ({ex['exclusion_reason']})")
+        if more:
+            print(f"  ... and {more} more")
     return 0
+
+
+def _cmd_schema(args: argparse.Namespace) -> int:
+    try:
+        if args.json:
+            print(json.dumps(get_schema_json(args.entity), indent=2))
+        else:
+            print(render_schema_template(args.entity), end="")
+    except ValueError as exc:
+        print(f"Schema error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _print_apply_result(res: Any, *, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps(res.to_dict(), indent=2))
+    else:
+        prefix = "[DRY-RUN] " if res.dry_run else ""
+        parts = []
+        if res.sources_created:
+            parts.append(f"+{len(res.sources_created)} source(s)")
+        if res.sources_updated:
+            parts.append(f"~{len(res.sources_updated)} source(s)")
+        if res.individuals_created:
+            parts.append(f"+{len(res.individuals_created)} individual(s)")
+        if res.individuals_updated:
+            parts.append(f"~{len(res.individuals_updated)} individual(s)")
+        if res.relationships_added:
+            parts.append(f"+{res.relationships_added} relationship(s)")
+        if res.relationships_updated:
+            parts.append(f"~{res.relationships_updated} relationship(s)")
+        summary = ", ".join(parts) if parts else "no changes"
+        print(f"{prefix}Applied to {res.root}: {summary}")
+        if res.conflicts:
+            print(f"  Recorded {len(res.conflicts)} conflict(s) under ## Recorded Discrepancies:")
+            for c in res.conflicts:
+                print(f"    - {c}")
+        if res.validation is not None:
+            status = "PASS" if res.validation.is_valid(strict=False) else "FAIL"
+            print(
+                f"  Validate: {status} "
+                f"({len(res.validation.errors)} error(s), {len(res.validation.warnings)} warning(s))"
+            )
+            for issue in res.validation.issues:
+                loc = f" ({issue.path})" if issue.path else ""
+                print(f"    [{issue.severity.upper()}] {issue.code}{loc}: {issue.message}")
+    if res.validation is not None and not res.validation.is_valid(strict=False):
+        return 1
+    return 0
+
+
+def _cmd_apply(args: argparse.Namespace) -> int:
+    if args.stdin or args.file == "-":
+        raw_text = sys.stdin.read()
+    elif args.file:
+        p = Path(args.file)
+        if not p.is_file():
+            print(f"apply error: file not found: {p}", file=sys.stderr)
+            return 1
+        raw_text = p.read_text(encoding="utf-8")
+    else:
+        print("apply error: pass a YAML/JSON file path or --stdin.", file=sys.stderr)
+        return 1
+
+    try:
+        payload = parse_payload_text(raw_text)
+        res = apply_batch(
+            args.root,
+            payload,
+            dry_run=args.dry_run,
+            validate=not args.no_validate,
+            skip_artifacts=args.skip_artifacts,
+        )
+    except Exception as exc:
+        print(f"apply error: {exc}", file=sys.stderr)
+        return 1
+
+    return _print_apply_result(res, as_json=args.json)
+
+
+def _cmd_add_relationship(args: argparse.Namespace) -> int:
+    sources: list[str] = []
+    for raw in args.source or []:
+        for tok in raw.split(","):
+            tok = tok.strip()
+            if tok:
+                sources.append(tok)
+    try:
+        res = add_relationship_edge(
+            args.root,
+            rel_type=args.rel_type,
+            person_1=args.person_1,
+            person_2=args.person_2,
+            sources=sources,
+            confidence=args.confidence,
+            subtype=args.subtype,
+            date=args.date,
+            end_date=args.end_date,
+            place=args.place,
+            place_id=args.place_id,
+            notes=args.notes or "",
+            dry_run=args.dry_run,
+            validate=not args.no_validate,
+            skip_artifacts=args.skip_artifacts,
+        )
+    except Exception as exc:
+        print(f"add-relationship error: {exc}", file=sys.stderr)
+        return 1
+
+    return _print_apply_result(res, as_json=args.json)
 
 
 def _cmd_report(args: argparse.Namespace) -> int:
@@ -1444,6 +1806,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip local artifact existence & hash checks (useful in CI when scans are in LFS or external storage)",
     )
+    p_val.add_argument("-q", "--quiet", action="store_true", help="Print 1-line summary on pass (details only on failure)")
     p_val.add_argument("--json", action="store_true", help="Output machine-readable JSON")
     p_val.set_defaults(func=_cmd_validate)
 
@@ -1459,6 +1822,16 @@ def build_parser() -> argparse.ArgumentParser:
         const="",
         default=None,
         help="Copy numbered recent file(s) from Screenshots/Downloads (e.g. 2 or 1,3; omit value to prompt)",
+    )
+    p_in.add_argument(
+        "--unlinked-only",
+        action="store_true",
+        help="Omit already-linked artifacts from output (still shows hash mismatches and excluded-lead matches)",
+    )
+    p_in.add_argument(
+        "--no-suggestions",
+        action="store_true",
+        help="Skip scanning OS Screenshots/Downloads folders for recent candidate files",
     )
     p_in.add_argument("--dry-run", action="store_true", help="Preview scaffolded or copied files without writing")
     p_in.add_argument("--json", action="store_true", help="Output machine-readable JSON")
@@ -1585,13 +1958,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_db.set_defaults(func=_cmd_build_db)
 
     # query
-    p_q = sub.add_parser("query", help="Search records via FTS5 (--fts) or read-only SQL SELECT")
+    p_q = sub.add_parser("query", help="Search records via FTS5 (--fts) or read-only SQL SELECT (no build-db required)")
     p_q.add_argument("query", help="FTS5 search terms (with --fts) or SQL SELECT statement")
     p_q.add_argument("--root", default=".", help="Workspace root directory (default: .)")
     p_q.add_argument("--fts", action="store_true", help="Run full-text search across bios and transcriptions")
     p_q.add_argument("--limit", type=int, default=25, help="Max FTS results (default: 25)")
+    p_q.add_argument("--compact", action="store_true", help="Print compact key=value rows instead of JSON")
     p_q.add_argument("--json", action="store_true", help="Output JSON")
     p_q.set_defaults(func=_cmd_query)
+
+    # lookup
+    p_lk = sub.add_parser(
+        "lookup",
+        help="Compact lookup of individuals, family edges, and linked sources without reading raw files",
+    )
+    p_lk.add_argument("terms", nargs="*", help="Individual ID(s), Source ID(s), or name substring(s)")
+    p_lk.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    p_lk.add_argument("--surname", default=None, help="Filter by surname (case-insensitive substring)")
+    p_lk.add_argument("--year", type=int, default=None, help="Filter by birth year or lifespan covering this year")
+    p_lk.add_argument("--window", type=int, default=10, help="Year tolerance around --year (default: 10)")
+    p_lk.add_argument(
+        "--status",
+        choices=["confirmed", "tentative", "hypothetical", "excluded"],
+        default=None,
+        help="Filter by profile status",
+    )
+    p_lk.add_argument("--no-family", action="store_true", help="Omit parents, spouses, and children")
+    p_lk.add_argument("--with-events", action="store_true", help="Include chronological life events")
+    p_lk.add_argument("--limit", type=int, default=25, help="Max matching individuals to return (default: 25)")
+    p_lk.add_argument("--json", action="store_true", help="Output JSON")
+    p_lk.set_defaults(func=_cmd_lookup)
 
     # timeline
     p_tl = sub.add_parser("timeline", help="Generate a chronological Markdown timeline for an individual")
@@ -1664,8 +2060,85 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Override region profiles (comma-separated: auto, mexico, us, uk, canada, general)",
     )
+    p_gaps.add_argument(
+        "--summary",
+        action="store_true",
+        help="Compact counts + top items per actionable section (default limit 5)",
+    )
+    p_gaps.add_argument(
+        "--section",
+        action="append",
+        default=None,
+        help="Limit output to specific section(s): census, vital, promotion, discrepancies, consanguineous, constraints, marriage, excluded",
+    )
+    p_gaps.add_argument("--limit", type=int, default=None, help="Max items to show per section")
+    p_gaps.add_argument("--person", default=None, help="Filter gaps to a single individual ID")
     p_gaps.add_argument("--json", action="store_true", help="Output JSON")
     p_gaps.set_defaults(func=_cmd_gaps)
+
+    # schema
+    p_sch = sub.add_parser("schema", help="Print canonical YAML templates or JSON Schema for data/ files and apply payloads")
+    p_sch.add_argument(
+        "entity",
+        nargs="?",
+        default="all",
+        choices=["individual", "source", "relationship", "constraint", "place", "apply", "all"],
+        help="Entity template to display (default: all)",
+    )
+    p_sch.add_argument("--json", action="store_true", help="Output Pydantic JSON Schema")
+    p_sch.set_defaults(func=_cmd_schema)
+
+    # apply
+    p_app = sub.add_parser(
+        "apply",
+        help="Atomically upsert sources, individuals, and relationships from a YAML/JSON payload (with GPS-safe merge & validation)",
+    )
+    p_app.add_argument("file", nargs="?", default=None, help="Path to YAML/JSON payload file (or '-' for stdin)")
+    p_app.add_argument("--stdin", action="store_true", help="Read YAML/JSON payload from standard input")
+    p_app.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    p_app.add_argument("--dry-run", action="store_true", help="Validate and preview changes without writing files")
+    p_app.add_argument("--no-validate", action="store_true", help="Skip running `genealogy validate` after writing")
+    p_app.add_argument("--skip-artifacts", action="store_true", help="Pass --skip-artifacts to post-write validation")
+    p_app.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    p_app.set_defaults(func=_cmd_apply)
+
+    # add-relationship
+    p_arel = sub.add_parser(
+        "add-relationship",
+        help="Deduplicated upsert of a single edge in data/relationships.yaml without reading/editing raw YAML",
+    )
+    p_arel.add_argument("rel_type", choices=["parent_child", "marriage", "sibling", "fan_associate"], help="Relationship type")
+    p_arel.add_argument("person_1", help="First individual ID (for parent_child: the parent)")
+    p_arel.add_argument("person_2", help="Second individual ID (for parent_child: the child)")
+    p_arel.add_argument(
+        "--source",
+        action="append",
+        required=True,
+        help="Supporting source ID (repeatable or comma-separated)",
+    )
+    p_arel.add_argument(
+        "--confidence",
+        choices=["proven", "probable", "speculative"],
+        default="probable",
+        help="Relationship confidence (default: probable)",
+    )
+    p_arel.add_argument(
+        "--subtype",
+        choices=["biological", "adoptive", "step", "foster", "unknown"],
+        default=None,
+        help="Optional parent_child subtype",
+    )
+    p_arel.add_argument("--date", default=None, help="Optional event/marriage date")
+    p_arel.add_argument("--end-date", default=None, help="Optional end/divorce date")
+    p_arel.add_argument("--place", default=None, help="Optional place string")
+    p_arel.add_argument("--place-id", default=None, help="Optional P-... place ID")
+    p_arel.add_argument("--notes", default="", help="Optional notes")
+    p_arel.add_argument("--root", default=".", help="Workspace root directory (default: .)")
+    p_arel.add_argument("--dry-run", action="store_true", help="Preview without writing")
+    p_arel.add_argument("--no-validate", action="store_true", help="Skip post-write validation")
+    p_arel.add_argument("--skip-artifacts", action="store_true", help="Skip artifact hash checks during validation")
+    p_arel.add_argument("--json", action="store_true", help="Output machine-readable JSON")
+    p_arel.set_defaults(func=_cmd_add_relationship)
 
     # report
     p_rep = sub.add_parser("report", help="Generate a shareable Markdown Family Group Sheet & Research Dossier")

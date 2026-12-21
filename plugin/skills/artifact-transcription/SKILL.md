@@ -25,10 +25,10 @@ If the user uploaded an image or PDF directly in chat (outside `artifacts/`), in
 Otherwise, run intake first to identify unlinked files in `artifacts/` and obtain their exact 64-character lowercase SHA-256 digests:
 
 ```bash
-genealogy intake
+genealogy intake --unlinked-only
 ```
 
-Optionally use `genealogy intake --scaffold` to generate starter source stubs, then complete them manually. Never guess or fabricate `artifact_sha256`.
+Optionally use `genealogy intake --scaffold` to generate starter source stubs, or let `genealogy apply --stdin` auto-compute `artifact_sha256` from `artifact_path`. Never guess or fabricate `artifact_sha256`.
 
 ### 2. Inspect the Artifact & Identify Record Structure
 Read the image or PDF directly from `artifacts/` (via vision/file reading) and check `notes/` for any existing user context about the scan.
@@ -59,38 +59,10 @@ Assign `source_type` and `information_type` in YAML frontmatter using *Evidence 
 | `source_type` | `original` \| `derivative` \| `authored` | `original`: first recording of an event (or faithful digital/microfilm image of it). `derivative`: abstract, index, transcript, database entry, or later copy. `authored`: compiled tree, family history, county mugbook, GEDCOM. |
 | `information_type` | `primary` \| `secondary` \| `mixed` \| `undetermined` | `primary`: informant was an eyewitness/participant at or near the event. `secondary`: hearsay or reported by someone without firsthand knowledge (e.g., birth info on a death certificate). `mixed`: contains both primary and secondary items (common on death certs and censuses). `undetermined`: informant is unknown (e.g., pre-1940 U.S. census without an informant marker). |
 
-### 5. Write the Source File (`data/sources/<ID>.md`)
-Follow the deterministic ID format `S-<YEAR>-<TYPE>-<SLUG>` (or `S-UNDATED-<TYPE>-<SLUG>`). Filename must match `id` exactly.
+### 5. Write the Source File & Cross-Reference (`genealogy apply`)
+Follow the deterministic ID format `S-<YEAR>-<TYPE>-<SLUG>` (or `S-UNDATED-<TYPE>-<SLUG>`). Run `genealogy schema source` or `genealogy schema apply` if you need the full YAML field reference.
 
-```yaml
----
-id: S-1910-CENSUS-WEST-COCKE-TN
-title: "1910 U.S. Federal Census, Cocke County, Tennessee"
-record_type: census # census | vital | church | military | newspaper | cemetery | probate | land | immigration | compiled | oral | other
-date: "1910-04-22" # YYYY, YYYY-MM, YYYY-MM-DD, qualified date, or "undated"
-jurisdiction: "Civil District 4, Cocke County, Tennessee, USA"
-repository: "National Archives and Records Administration (NARA), T624, roll 1494"
-url: ""
-links:
-  - provider: ancestry # ancestry | familysearch | newspapers | findagrave | fold3 | nara | loc | wikitree | state_archive | personal_collection | other
-    url: "https://www.ancestry.com/imageviewer/collections/7884/images/..."
-    accessed: "2026-11-19"
-    requires_auth: true
-    note: "Online scan provenance (even if login-gated)"
-artifact_path: "artifacts/1910_census_cocke_tn_p4a.png"
-artifact_sha256: "<64-char-lowercase-hex-from-intake>"
-source_type: original
-information_type: undetermined
-relevance: relevant # relevant | pending | excluded
-excluded_for: []
-exclusion_reason: ""
-individuals_cited:
-  - I-WEST-CLAUDE-1886
-  - I-RAINWATER-OCTA-1890
----
-```
-
-Include these Markdown body sections:
+Include these Markdown body sections in the source record:
 1. **`## Formal Citation`** — *Evidence Explained* layered format:
    - *Layer 1 (Original record):* Jurisdiction, record group/series, date, volume/page/ED/sheet/dwelling/family/certificate number, named principal.
    - *Layer 2 (Image/provider, if digital):* Database/website title, URL or ARK, image number, access date.
@@ -99,18 +71,16 @@ Include these Markdown body sections:
 3. **`## FAN Club & Contextual Notes`** — Neighboring households, witnesses, informants, clerk notes, and any legibility cautions.
 
 ### 6. Cross-Reference & Handle Conflicts
-- **Proactively create missing ancestor profiles:** Whenever the transcribed record names a new **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** who does not yet have a profile in `data/individuals/`, create `data/individuals/<ID>.md` (using `I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown, `status: tentative` if single-sourced) and link `parent_child` / `marriage` edges (`confidence: probable` if single-sourced) in `data/relationships.yaml`, and add their IDs to `individuals_cited` on the source file.
-- Link the new `S-...` ID in relevant `data/individuals/<ID>.md` files (under `birth.sources`, `death.sources`, or `events[].sources`) and in `data/relationships.yaml` so links are bidirectional (avoiding `ONE_WAY_SOURCE_LINK` warnings).
-- Add newly observed spellings to `name_variants` on the individual profile.
-- **Do not overwrite confirmed facts** when a new artifact disagrees with existing data. Instead:
-  1. Record the conflict verbatim under `## Recorded Discrepancies` in the individual's file.
-  2. Log an investigation item in `workspace/HYPOTHESES.md` for resolution via the `gps-proof-argument` skill.
+- Look up existing profiles and relationships with `genealogy lookup --surname <SURNAME>` or `genealogy query "<terms>" --fts` instead of reading raw `data/relationships.yaml` or scanning `data/individuals/*.md`.
+- **Proactively create missing ancestor profiles:** Whenever the transcribed record names a new **direct ancestor** (parent, grandparent, or earlier generation) **or their spouse** who does not yet have a profile in `data/individuals/`, include them in the `genealogy apply --stdin` payload (using `I-<SURNAME>-<GIVEN>-UNKNOWN` if birth year is unknown, `status: tentative` if single-sourced) along with `parent_child` / `marriage` edges (`confidence: probable` if single-sourced).
+- `genealogy apply --stdin` automatically keeps `individuals_cited` ↔ `sources:` bidirectional, merges `name_variants` and `events`, preserves existing confirmed facts (logging conflicts under `## Recorded Discrepancies`), and validates in-process.
+- Log unresolved conflicts in `workspace/HYPOTHESES.md` for resolution via the `gps-proof-argument` skill.
 
 ### 7. Validate
-Run schema, referential integrity, SHA-256, and GPS checks after every edit to `data/`:
+`genealogy apply` validates automatically. If you edited `data/` files directly, run:
 
 ```bash
-genealogy validate
+genealogy validate --quiet
 ```
 
 Resolve all errors (and inspect any `ARTIFACT_HASH_MISMATCH`, `UNLINKED_ARTIFACT`, or `ONE_WAY_SOURCE_LINK` warnings) before finishing.

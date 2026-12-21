@@ -678,3 +678,213 @@ def render_frontmatter(metadata: dict[str, Any], body: str) -> str:
 def read_markdown_frontmatter(path: Path) -> tuple[dict[str, Any], str]:
     """Read and split a Markdown file from disk."""
     return split_frontmatter(path.read_text(encoding="utf-8"))
+
+
+# --- On-Demand Schema Templates (`genealogy schema`) ---
+
+_SCHEMA_TEMPLATES: dict[str, str] = {
+    "individual": """\
+# Individual File: data/individuals/<ID>.md  (ID: I-<SURNAME>-<GIVEN>-<YEAR|UNKNOWN>[-NN])
+---
+id: I-WEST-CLAUDE-1886
+primary_name: "Claude West"      # Full UTF-8 display name
+given_name: "Claude"             # Optional: explicit given name(s)
+surname: "West"                  # Optional: paternal surname (apellido paterno)
+maternal_surname: ""             # Optional: maternal surname (apellido materno)
+name_variants:
+  - "Claud West"
+sex: M                           # M | F | X | U
+living: false                    # Set true for living individuals (redacted in exports)
+birth:
+  date: "1886-05"                # YYYY | YYYY-MM | YYYY-MM-DD | abt/bef/aft/est/cal <date> | bet <d1> and <d2>
+  place: "Cocke County, Tennessee, USA"
+  place_id: ""                   # Optional P-... ID linking to data/places/<ID>.md
+  sources: ["S-1900-CENSUS-WEST-COCKE-TN"]
+death:
+  date: "1954-11-12"
+  place: "Newport, Cocke County, Tennessee, USA"
+  place_id: ""
+  sources: ["S-1954-DEATH-WEST-CLAUDE"]
+events:
+  - type: residence              # residence | occupation | military | immigration | naturalization | burial | baptism | census | probate | land | education | marriage | marriage_investigation | other
+    date: "1910-04-22"
+    place: "Civil District 4, Cocke County, Tennessee, USA"
+    place_id: ""
+    tract: ""                    # Optional land parcel / watercourse identifier
+    description: "Farmer, head of household"
+    suggested_label: ""          # Optional snake_case label ONLY when type is "other"
+    sources: ["S-1910-CENSUS-WEST-COCKE-TN"]
+external_ids:
+  familysearch: "LXYZ-123"
+  wikitree: "West-12345"
+custom: {}                       # Optional non-canonical attributes
+status: tentative                # confirmed | tentative | hypothetical | excluded
+---
+## Biographical Summary
+Concise synthesis of proven life events with inline source IDs (`[S-...]`).
+
+## Recorded Discrepancies
+- **Birth Year:** 1900 Census states May 1886; WWI Draft Card states 14 May 1887.
+""",
+    "source": """\
+# Source File: data/sources/<ID>.md  (ID: S-<YEAR|UNDATED>-<TYPE>-<SLUG>)
+---
+id: S-1910-CENSUS-WEST-COCKE-TN
+title: "1910 U.S. Federal Census, Cocke County, Tennessee"
+record_type: census              # census | vital | church | military | newspaper | cemetery | probate | land | immigration | compiled | oral | other
+date: "1910-04-22"               # Optional; omit or use "undated" if unknown
+jurisdiction: "Civil District 4, Cocke County, Tennessee, USA"
+place_id: ""                     # Optional P-... ID
+repository: "National Archives and Records Administration (NARA), T624, roll 1494"
+url: ""                          # Optional single permalink / ARK URL
+links:
+  - provider: ancestry           # ancestry | familysearch | newspapers | findagrave | fold3 | nara | loc | wikitree | state_archive | personal_collection | other
+    url: "https://www.ancestry.com/imageviewer/collections/7884/images/..."
+    accessed: "2026-11-19"
+    requires_auth: true
+    note: "Higher-res scan"
+artifact_path: "artifacts/1910_census_cocke_tn_p4a.png"
+artifact_sha256: ""              # 64-char lowercase hex (auto-computed by `genealogy apply` / `intake`)
+source_type: original            # original | derivative | authored
+information_type: undetermined   # primary | secondary | mixed | undetermined
+relevance: relevant              # relevant | pending | excluded
+excluded_for: []                 # Individual IDs ruled out when relevance: excluded
+exclusion_reason: ""             # Required rationale when relevance: excluded
+individuals_cited:
+  - I-WEST-CLAUDE-1886
+custom: {}
+---
+## Formal Citation
+1910 U.S. census, Cocke County, Tennessee, population schedule, ...
+
+## Verbatim Transcription & Extracted Data
+- **Line 14:** West, Claude | Head | M | W | 23 | ...
+""",
+    "relationship": """\
+# Relationship Edge: data/relationships.yaml
+relationships:
+  - type: parent_child           # parent_child | marriage | sibling | fan_associate
+    person_1: I-WEST-JOHN-1858   # For parent_child: person_1 MUST be the parent
+    person_2: I-WEST-CLAUDE-1886 # For parent_child: person_2 MUST be the child
+    subtype: biological          # Optional (parent_child only): biological | adoptive | step | foster | unknown
+    date: ""                     # Optional (e.g., marriage date or "aft YYYY-MM-DD")
+    end_date: ""                 # Optional (e.g., divorce date)
+    place: ""                    # Optional
+    place_id: ""                 # Optional P-... ID
+    confidence: probable         # proven | probable | speculative
+    sources: ["S-1900-CENSUS-WEST-COCKE-TN"]
+    notes: ""
+    custom: {}
+""",
+    "constraint": """\
+# Deductive Relationship Constraint: data/relationships.yaml -> constraints:
+constraints:
+  - id: RC-1865-GARCIA-LOPEZ     # Optional constraint identifier
+    type: common_ancestor        # common_ancestor | consanguinity | affinity
+    person_1: I-LOPEZ-MARIA-1845
+    person_2: I-GARCIA-JOSE-1842
+    steps_1: 2                   # Generations from person_1 to common ancestor (2 = grandparent)
+    steps_2: 3                   # Generations from person_2 to common ancestor (3 = great-grandparent)
+    symmetric: false             # true if either (steps_1, steps_2) or (steps_2, steps_1) may hold
+    common_ancestor_sex: M       # Optional: M | F
+    common_ancestor_surname: ""  # Optional surname hint
+    confidence: probable         # proven | probable | speculative
+    sources: ["S-1865-CHURCH-DISPENSA-JALISCO"]
+    notes: "Dispensa states a grandparent of the bride is a great-grandparent of the groom."
+    custom: {}
+""",
+    "place": """\
+# Place / Locality Profile: data/places/<ID>.md  (ID: P-<SLUG>)
+---
+id: P-MX-JAL-EL-PALO
+name: "Rancho El Palo"
+aliases: ["El Palo", "Palo"]
+place_type: rancho               # rancho | hacienda | estate | parish | town | city | county | municipio | state | region | other
+parent_place: ""
+jurisdiction_history:
+  - period: "1821-1867"
+    civil: "Cantón de Guadalajara, Jalisco"
+    ecclesiastical: "Parroquia de San Pedro"
+    note: ""
+    sources: ["S-1850-CHURCH-BAUTISMO-EL-PALO"]
+people:
+  - name: "Juan Pérez"
+    individual_id: ""            # Optional I-... ID
+    period: "1840-1875"
+    role: "dueño"
+    sources: ["S-1850-CHURCH-BAUTISMO-EL-PALO"]
+sources: ["S-1850-CHURCH-BAUTISMO-EL-PALO"]
+status: tentative                # confirmed | tentative | hypothetical | excluded
+custom: {}
+---
+## Locality Summary & Community Notes
+Historical context, parish/civil boundary notes, and FAN-club patterns.
+""",
+    "apply": """\
+# Declarative Batch Upsert Payload (`genealogy apply --stdin` or `genealogy apply <file.yaml>`)
+# Non-destructively creates/merges sources, individuals, and relationships, auto-computes
+# missing artifact_sha256, auto-links sources <-> individuals_cited, preserves existing
+# confirmed facts (logging conflicts under ## Recorded Discrepancies), and validates.
+source:                          # Optional single source (or use `sources: [...]` for multiple)
+  id: S-1850-CENSUS-WEST-COCKE-TN
+  title: "1850 U.S. Federal Census, Cocke County, Tennessee"
+  record_type: census
+  date: "1850-09-12"
+  jurisdiction: "District 4, Cocke County, Tennessee, USA"
+  artifact_path: "artifacts/1850_census_cocke_tn.png"
+  source_type: original
+  information_type: undetermined
+  body: |
+    ## Formal Citation
+    ...
+
+    ## Verbatim Transcription & Extracted Data
+    ...
+individuals:
+  - id: I-WEST-JOHN-1812
+    primary_name: "John West"    # Required on create; optional when updating an existing profile
+    sex: M
+    birth: { date: "abt 1812", place: "Tennessee" }
+    events:
+      - { type: census, date: "1850-09-12", place: "Cocke County, TN", description: "Age 38, Farmer" }
+    name_variants: ["Jno. West"]
+    bio_note: "Head of household in 1850 census [S-1850-CENSUS-WEST-COCKE-TN]."
+    discrepancies: []            # Appended as bullets under ## Recorded Discrepancies
+    status: tentative            # Never downgrades an existing confirmed profile
+relationships:
+  - type: parent_child
+    person_1: I-WEST-JOHN-1812
+    person_2: I-WEST-CLAUDE-1838
+    confidence: probable
+""",
+}
+
+_SCHEMA_MODELS: dict[str, type[BaseModel]] = {
+    "individual": IndividualFrontmatter,
+    "source": SourceFrontmatter,
+    "relationship": Relationship,
+    "constraint": RelationshipConstraint,
+    "place": PlaceFrontmatter,
+}
+
+
+def render_schema_template(entity: str = "all") -> str:
+    """Return canonical YAML template(s) for `entity` (or 'all')."""
+    key = entity.lower().strip()
+    if key == "all":
+        return "\n".join(_SCHEMA_TEMPLATES[k] for k in ("individual", "source", "relationship", "constraint", "place", "apply"))
+    if key not in _SCHEMA_TEMPLATES:
+        raise ValueError(f"Unknown schema entity '{entity}'. Expected one of: {', '.join(sorted(_SCHEMA_TEMPLATES))}, all.")
+    return _SCHEMA_TEMPLATES[key]
+
+
+def get_schema_json(entity: str = "all") -> dict[str, Any]:
+    """Return Pydantic JSON schema(s) for `entity` (or 'all')."""
+    key = entity.lower().strip()
+    if key == "all":
+        return {k: m.model_json_schema() for k, m in _SCHEMA_MODELS.items()}
+    if key not in _SCHEMA_MODELS:
+        raise ValueError(
+            f"JSON schema is available for: {', '.join(sorted(_SCHEMA_MODELS))}, all."
+        )
+    return _SCHEMA_MODELS[key].model_json_schema()
