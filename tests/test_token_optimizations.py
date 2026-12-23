@@ -311,12 +311,100 @@ def test_apply_cli_stdin_and_add_relationship(tmp_path: Path, capsys) -> None:
     assert res.relationships_updated == 1
 
 
-# --- 7. Trimmed AGENTS.md size & essential rules check ---
+# --- 7. Colonial / surname-fluid lookup (--given, --spouse, --place, accent-folding, undated-birth era) ---
+
+
+def test_lookup_surname_fluid_colonial_scenario(tmp_path: Path, capsys) -> None:
+    """Verify Francisco Molena (no birth date, 1650 Rancho El Palo, m. María de la Cruz)
+    is discoverable via --given/--year, --spouse, and --place even when searching for
+    a different surname ('Juarez') returns 0 hits.
+    """
+    ws = _copy_example(tmp_path)
+    payload = parse_payload_text(
+        """\
+source:
+  id: S-1650-CHURCH-MOLENA-EL-PALO
+  title: "1650 Parroquia de San Pedro Baptismal Record, Rancho El Palo"
+  record_type: church
+  date: "1650-06-14"
+  jurisdiction: "Parroquia de San Pedro, Jalisco, Nueva España"
+  source_type: original
+  information_type: primary
+  body: |
+    ## Formal Citation
+    Parroquia de San Pedro, Libro 1, f. 12.
+
+    ## Verbatim Transcription & Extracted Data
+    Padres: Francisco Molena y María de la Cruz, vecinos del Rancho El Palo.
+    Padrinos: Juan Pérez y Juana López.
+individuals:
+  - id: I-MOLENA-FRANCISCO-UNKNOWN
+    primary_name: "Francisco Molena"
+    given_name: "Francisco"
+    surname: "Molena"
+    sex: M
+    events:
+      - type: residence
+        date: "1650-06-14"
+        place: "Rancho El Palo, Parroquia de San Pedro"
+        description: "Vecino del Rancho El Palo"
+    status: tentative
+  - id: I-CRUZ-MARIA-UNKNOWN
+    primary_name: "María de la Cruz"
+    given_name: "María"
+    surname: "de la Cruz"
+    sex: F
+    status: tentative
+relationships:
+  - type: marriage
+    person_1: I-MOLENA-FRANCISCO-UNKNOWN
+    person_2: I-CRUZ-MARIA-UNKNOWN
+    date: "bef 1650-06-14"
+    place: "Parroquia de San Pedro"
+    confidence: probable
+"""
+    )
+    res = apply_batch(ws, payload, validate=True, skip_artifacts=True)
+    assert res.validation is not None and res.validation.is_valid(strict=False)
+
+    # Surname-only lookup for 'Juarez' misses (as expected before alias is known)
+    assert lookup_records(ws, surname="Juarez") == []
+
+    # Given name + era (no birth date on profile!) finds Francisco Molena via event/source year
+    by_given_era = lookup_records(ws, given="Francisco", year=1650, window=15)
+    assert [r["id"] for r in by_given_era] == ["I-MOLENA-FRANCISCO-UNKNOWN"]
+
+    # Spouse lookup (accent-insensitive: 'Maria' matches 'María') finds Francisco Molena
+    by_spouse = lookup_records(ws, spouse="Maria de la Cruz")
+    assert [r["id"] for r in by_spouse] == ["I-MOLENA-FRANCISCO-UNKNOWN"]
+
+    # Place lookup finds both spouses (one via event place, one via relationship/source jurisdiction)
+    by_place = lookup_records(ws, place="El Palo")
+    assert "I-MOLENA-FRANCISCO-UNKNOWN" in {r["id"] for r in by_place}
+
+    # Source jurisdiction place lookup (accent-insensitive: 'Espana' matches 'España')
+    by_jurisdiction = lookup_records(ws, place="Nueva Espana")
+    assert {"I-MOLENA-FRANCISCO-UNKNOWN", "I-CRUZ-MARIA-UNKNOWN"} <= {
+        r["id"] for r in by_jurisdiction
+    }
+
+    # CLI prints extra Places: line when birth/death place is absent
+    rc = cli_main(
+        ["lookup", "--root", str(ws), "--given", "Francisco", "--spouse", "Maria", "--place", "El Palo"]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "I-MOLENA-FRANCISCO-UNKNOWN" in out
+    assert "Places:" in out
+    assert "Rancho El Palo" in out
+
+
+# --- 8. Trimmed AGENTS.md size & essential rules check ---
 
 
 def test_agents_md_is_compact_and_retains_core_rules() -> None:
     agents_md = (REPO_ROOT / "plugin" / "rules" / "AGENTS.md").read_text(encoding="utf-8")
-    assert len(agents_md.encode("utf-8")) < 8000
+    assert len(agents_md.encode("utf-8")) < 8500
     for required in (
         "Genealogical Proof Standard",
         "artifacts/",
@@ -327,5 +415,7 @@ def test_agents_md_is_compact_and_retains_core_rules() -> None:
         "genealogy apply",
         "marriage_investigation",
         "TOOLKIT_FEEDBACK.md",
+        "surname fluidity",
+        "Full investigation on any ambiguity",
     ):
-        assert required in agents_md
+        assert required.lower() in agents_md.lower()

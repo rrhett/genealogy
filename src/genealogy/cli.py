@@ -691,6 +691,9 @@ def _cmd_lookup(args: argparse.Namespace) -> int:
         args.root,
         terms=args.terms,
         surname=args.surname,
+        given=args.given,
+        spouse=args.spouse,
+        place=args.place,
         year=args.year,
         window=args.window,
         status=args.status,
@@ -714,6 +717,13 @@ def _cmd_lookup(args: argparse.Namespace) -> int:
         )
         if rec.get("name_variants"):
             print(f"  Variants: {', '.join(rec['name_variants'])}")
+        vital_places = {
+            (rec.get("birth") or {}).get("place"),
+            (rec.get("death") or {}).get("place"),
+        }
+        extra_places = [p for p in (rec.get("places") or []) if p not in vital_places]
+        if extra_places:
+            print(f"  Places: {', '.join(extra_places[:6])}")
         if not args.no_family:
             if rec.get("parents"):
                 p_list = ", ".join(f"{p['id']} ({p['name']}) [{p['confidence']}]" for p in rec["parents"])
@@ -1970,12 +1980,15 @@ def build_parser() -> argparse.ArgumentParser:
     # lookup
     p_lk = sub.add_parser(
         "lookup",
-        help="Compact lookup of individuals, family edges, and linked sources without reading raw files",
+        help="Compact lookup of individuals, family edges, places, and linked sources without reading raw files",
     )
     p_lk.add_argument("terms", nargs="*", help="Individual ID(s), Source ID(s), or name substring(s)")
     p_lk.add_argument("--root", default=".", help="Workspace root directory (default: .)")
-    p_lk.add_argument("--surname", default=None, help="Filter by surname (case-insensitive substring)")
-    p_lk.add_argument("--year", type=int, default=None, help="Filter by birth year or lifespan covering this year")
+    p_lk.add_argument("--surname", default=None, help="Filter by surname (accent-/case-insensitive substring)")
+    p_lk.add_argument("--given", default=None, help="Filter by given name independent of surname (accent-/case-insensitive)")
+    p_lk.add_argument("--spouse", default=None, help="Filter by linked spouse's name or variant (accent-/case-insensitive)")
+    p_lk.add_argument("--place", default=None, help="Filter by birth/death/event/relationship/source place or place ID")
+    p_lk.add_argument("--year", type=int, default=None, help="Filter by birth year, lifespan, or event/source activity year")
     p_lk.add_argument("--window", type=int, default=10, help="Year tolerance around --year (default: 10)")
     p_lk.add_argument(
         "--status",

@@ -28,10 +28,14 @@ When multiple unlinked artifacts are present, inspect them in parallel and ask f
 
 If the user approves renames, run `genealogy rename-artifact` before writing source records. If URLs/context were already provided (or the user skips them), proceed immediately.
 
-### 3. Cross-Reference via `genealogy lookup` / `genealogy query`
-- **Do NOT read raw `data/relationships.yaml` or scan `data/individuals/*.md`** just to check who already exists.
-- Run `genealogy lookup --surname <SURNAME> [--year <YYYY>]` or `genealogy lookup <ID_or_name...>` (or `genealogy query "<terms>" --fts`) to retrieve existing IDs, birth/death dates, parents/spouses/children, and cited sources in one compact call.
-- Only read a specific `data/individuals/<ID>.md` file if you need full narrative context to resolve a conflict.
+### 3. Cross-Reference Thoroughly Before Creating Profiles
+- **Fast first pass (clear-cut matches):** Start with `genealogy lookup` (`--surname`, `--given`, `--spouse`, `--place`, `--year`) and `genealogy query "<place/neighbor/godparent>" --fts` to retrieve existing IDs, birth/death dates, places, parents/spouses/children, and cited sources without blindly reading every file in `data/`.
+- **Never assume a person is new from a `--surname` miss:** People often appear under different surnames across records (especially in colonial, pre-1800, or Hispanic records—maternal/grandparent surnames, *alias*/*llamado*, e.g. *Francisco Juárez* vs. *Francisco Molena*). Whenever a surname lookup misses or looks uncertain, also cross-check by:
+  - **Given name + era:** `genealogy lookup --given <GIVEN> --year <YYYY> --window 15`
+  - **Spouse's name:** `genealogy lookup --spouse <SPOUSE_NAME>`
+  - **Locality / parish / rancho:** `genealogy lookup --place "<PLACE>" [--year <YYYY>]` and `genealogy places`
+  - **FAN club / godparents / neighbors / witnesses:** `genealogy query "<neighbor_or_place>" --fts`
+- **Do the full investigation on any ambiguity:** Whenever an alias/surname change is plausible, multiple candidates exist, or evidence conflicts, **read the full candidate `data/individuals/<ID>.md`, cited `data/sources/*.md` transcriptions, `notes/`, and `workspace/HYPOTHESES.md`** (and consult `identity-disambiguation`) before deciding whether to merge (recording the alternate name in `name_variants`) or create a separate profile.
 
 ### 4. Transcribe Verbatim & Apply Atomically (`genealogy apply`)
 - Follow `artifact-transcription` for verbatim transcription rules (original language first + English translation if Spanish/Latin, editorial brackets, full household + FAN Club neighbors, *Evidence Explained* layered citation, `source_type`/`information_type`).

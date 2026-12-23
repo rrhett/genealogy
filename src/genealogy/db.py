@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -439,11 +440,22 @@ def _extract_year(date_str: str | None) -> int | None:
     return None
 
 
+def _fold(text: str | None) -> str:
+    """Case- and diacritic-fold text so 'Juarez' matches 'Juárez' and 'Maria' matches 'María'."""
+    if not text:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
+
+
 def lookup_records(
     root: Path | str,
     terms: list[str] | None = None,
     *,
     surname: str | None = None,
+    given: str | None = None,
+    spouse: str | None = None,
+    place: str | None = None,
     year: int | None = None,
     window: int = 10,
     status: str | None = None,
@@ -451,28 +463,37 @@ def lookup_records(
     with_events: bool = False,
     limit: int = 25,
 ) -> list[dict[str, Any]]:
-    """Compact lookup of individuals (+ family edges & linked sources) without reading raw files.
+    """Compact lookup of individuals (+ family edges, places & linked sources) without reading raw files.
 
     Matches exact Individual IDs (`I-...`), Source IDs (`S-...`, returning individuals cited by
-    that source), or case-insensitive substrings against `primary_name`, `surname`, `given_name`,
-    and `name_variants`.
+    that source), or accent-/case-insensitive substrings against names, variants, spouses,
+    places/localities, and era (including event/source dates when birth date is unknown).
     """
     ds = load_dataset(root)
     raw_terms = [t.strip() for t in (terms or []) if t.strip()]
 
-    # Pre-index family relationships for O(1) lookup per individual
+    # Pre-index family relationships and relationship places/dates for O(1) lookup per individual
     parents_of: dict[str, list[dict[str, Any]]] = {}
     children_of: dict[str, list[dict[str, Any]]] = {}
     spouses_of: dict[str, list[dict[str, Any]]] = {}
     sources_via_rel: dict[str, set[str]] = {}
+    rel_places_of: dict[str, list[str]] = {}
+    rel_years_of: dict[str, list[int]] = {}
 
     def _name_for(iid: str) -> str:
         ind = ds.individuals.get(iid)
         return ind.data.primary_name if ind else iid
 
     for rel in ds.relationships:
+        ry = _extract_year(rel.date)
         for pid in (rel.person_1, rel.person_2):
             sources_via_rel.setdefault(pid, set()).update(rel.sources)
+            if rel.place:
+                rel_places_of.setdefault(pid, []).append(rel.place)
+            if rel.place_id:
+                rel_places_of.setdefault(pid, []).append(rel.place_id)
+            if ry is not None:
+                rel_years_of.setdefault(pid, []).append(ry)
         if rel.type == "parent_child":
             parents_of.setdefault(rel.person_2, []).append(
                 {
@@ -513,6 +534,16 @@ def lookup_records(
         for iid in src.data.individuals_cited:
             sources_by_ind.setdefault(iid, set()).add(sid)
 
+    # Index place profile names/aliases by place_id and by individual_id listed on place profiles
+    place_terms_by_id: dict[str, list[str]] = {}
+    place_names_by_ind: dict[str, list[str]] = {}
+    for pid, pl in ds.places.items():
+        names = [pid, pl.data.name, *pl.data.aliases]
+        place_terms_by_id[pid] = names
+        for person in pl.data.people:
+            if person.individual_id:
+                place_names_by_ind.setdefault(person.individual_id, []).append(pl.data.name)
+
     # Expand any Source ID terms into their cited individual IDs
     exact_ids: set[str] = set()
     name_terms: list[str] = []
@@ -522,44 +553,122 @@ def lookup_records(
         elif t in ds.sources:
             exact_ids.update(ds.sources[t].data.individuals_cited)
         else:
-            name_terms.append(t.lower())
+            name_terms.append(_fold(t))
 
-    surname_q = surname.strip().lower() if surname else None
+    surname_q = _fold(surname.strip()) if surname else None
+    given_q = _fold(given.strip()) if given else None
+    spouse_q = _fold(spouse.strip()) if spouse else None
+    place_q = _fold(place.strip()) if place else None
     status_q = status.strip().lower() if status else None
 
+    def _collect_places(iid: str) -> tuple[list[str], str]:
+        """Return (display_places, folded_search_pool) for an individual."""
+        ind = ds.individuals[iid]
+        d = ind.data
+        display: list[str] = []
+        pool_parts: list[str] = []
+
+        def _add_place(val: str | None, *, show: bool = True) -> None:
+            if not val:
+                return
+            if show and val not in display:
+                display.append(val)
+            pool_parts.append(val)
+            if val in place_terms_by_id:
+                pool_parts.extend(place_terms_by_id[val])
+
+        if d.birth:
+            _add_place(d.birth.place)
+            _add_place(d.birth.place_id, show=False)
+        if d.death:
+            _add_place(d.death.place)
+            _add_place(d.death.place_id, show=False)
+        for ev in d.events:
+            _add_place(ev.place)
+            _add_place(ev.place_id, show=False)
+        for rp in rel_places_of.get(iid, []):
+            _add_place(rp, show=not rp.startswith("P-"))
+        for pn in place_names_by_ind.get(iid, []):
+            _add_place(pn)
+
+        all_sids = d.all_source_ids() | sources_by_ind.get(iid, set()) | sources_via_rel.get(iid, set())
+        for sid in all_sids:
+            src = ds.sources.get(sid)
+            if src:
+                _add_place(src.data.jurisdiction, show=False)
+                _add_place(src.data.place_id, show=False)
+
+        return display, _fold(" ".join(pool_parts))
+
     matched_ids: list[str] = []
+    cached_places: dict[str, list[str]] = {}
     for iid, ind in ds.individuals.items():
         d = ind.data
         if status_q and d.status.lower() != status_q:
             continue
 
         haystack_parts = [
-            iid.lower(),
-            d.primary_name.lower(),
-            (d.given_name or "").lower(),
-            (d.surname or "").lower(),
-            (d.maternal_surname or "").lower(),
-            *(v.lower() for v in d.name_variants),
+            iid,
+            d.primary_name,
+            d.given_name or "",
+            d.surname or "",
+            d.maternal_surname or "",
+            *d.name_variants,
         ]
-        haystack = " ".join(p for p in haystack_parts if p)
+        haystack = _fold(" ".join(p for p in haystack_parts if p))
 
         if raw_terms:
             if iid not in exact_ids and not any(nt in haystack for nt in name_terms):
                 continue
 
         if surname_q:
-            surname_pool = " ".join(
-                p
-                for p in [
-                    (d.surname or "").lower(),
-                    (d.maternal_surname or "").lower(),
-                    d.primary_name.lower(),
-                    *(v.lower() for v in d.name_variants),
-                ]
-                if p
+            surname_pool = _fold(
+                " ".join(
+                    p
+                    for p in [
+                        d.surname or "",
+                        d.maternal_surname or "",
+                        d.primary_name,
+                        *d.name_variants,
+                    ]
+                    if p
+                )
             )
             if surname_q not in surname_pool:
                 continue
+
+        if given_q:
+            given_pool = _fold(
+                " ".join(
+                    p
+                    for p in [
+                        d.given_name or "",
+                        d.primary_name,
+                        *d.name_variants,
+                    ]
+                    if p
+                )
+            )
+            if given_q not in given_pool:
+                continue
+
+        if spouse_q:
+            spouse_pool_parts: list[str] = []
+            for sp in spouses_of.get(iid, []):
+                spouse_pool_parts.append(sp["name"])
+                sp_ind = ds.individuals.get(sp["id"])
+                if sp_ind:
+                    spouse_pool_parts.extend(sp_ind.data.name_variants)
+                    if sp_ind.data.given_name:
+                        spouse_pool_parts.append(sp_ind.data.given_name)
+                    if sp_ind.data.surname:
+                        spouse_pool_parts.append(sp_ind.data.surname)
+            if spouse_q not in _fold(" ".join(spouse_pool_parts)):
+                continue
+
+        display_places, place_pool = _collect_places(iid)
+        if place_q and place_q not in place_pool:
+            continue
 
         if year is not None:
             by = _extract_year(d.birth.date if d.birth else None)
@@ -570,9 +679,33 @@ def lookup_records(
                 and by <= year + window
                 and (dy is None or dy >= year - window)
             )
+            activity_match = False
             if not (birth_match or alive_match):
+                # Fallback for colonial/undated-birth profiles: check death, events, relationships, and linked source dates
+                activity_years: list[int] = []
+                if dy is not None:
+                    activity_years.append(dy)
+                for ev in d.events:
+                    ey = _extract_year(ev.date)
+                    if ey is not None:
+                        activity_years.append(ey)
+                activity_years.extend(rel_years_of.get(iid, []))
+                all_sids = (
+                    d.all_source_ids()
+                    | sources_by_ind.get(iid, set())
+                    | sources_via_rel.get(iid, set())
+                )
+                for sid in all_sids:
+                    src = ds.sources.get(sid)
+                    if src:
+                        sy = _extract_year(src.data.date)
+                        if sy is not None:
+                            activity_years.append(sy)
+                activity_match = any(abs(ay - year) <= window for ay in activity_years)
+            if not (birth_match or alive_match or activity_match):
                 continue
 
+        cached_places[iid] = display_places
         matched_ids.append(iid)
 
     results: list[dict[str, Any]] = []
@@ -599,6 +732,7 @@ def lookup_records(
                 if d.death and (d.death.date or d.death.place)
                 else None
             ),
+            "places": cached_places.get(iid, []),
             "sources": all_sources,
         }
         if with_family:
